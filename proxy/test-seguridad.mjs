@@ -2,6 +2,7 @@
    node proxy/test-seguridad.mjs */
 
 import worker from './worker.js';
+import { correrAvisos, endpointValido } from './push.js';
 import { limitesDe } from './limites.js';
 import { cuotasEnMemoria } from './cuotas-falsas.mjs';
 
@@ -165,6 +166,71 @@ test('un documento o una imagen por URL se rechazan', async () => {
     esperar(res.status, 400);
   }
   esperar(visto.api.length, 0);
+});
+
+/* ---------------- DEF-05: los avisos ---------------- */
+
+test('solo se golpea a servicios de push conocidos', () => {
+  for (const bueno of [
+    'https://fcm.googleapis.com/fcm/send/abc',
+    'https://web.push.apple.com/QOzx',
+    'https://wns2-par02p.notify.windows.com/w/?token=1',
+    'https://updates.push.services.mozilla.com/wpush/v2/x'
+  ]) esperar(endpointValido(bueno), true, bueno);
+
+  for (const malo of [
+    'http://fcm.googleapis.com/x', 'https://atacante.com/x', 'https://fcm.googleapis.com.atacante.com/x',
+    'https://atacantepush.apple.com/x', 'https://fcm.googleapis.com:8443/x',
+    'https://u:p@fcm.googleapis.com/x', 'https://169.254.169.254/', 'no es una url', '', null
+  ]) esperar(endpointValido(malo), false, String(malo));
+
+  esperar(endpointValido('https://push.otro.com/x', 'push.otro.com'), true);
+});
+
+/** Un par VAPID descartable, generado para el test. */
+async function parVapid() {
+  const par = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const priv = await crypto.subtle.exportKey('jwk', par.privateKey);
+  const pub = Buffer.from(await crypto.subtle.exportKey('raw', par.publicKey)).toString('base64url');
+  return { VAPID_PRIVADA: priv.d, VAPID_PUBLICA: pub };
+}
+
+const AHORA = new Date('2026-09-07T17:30:00Z');
+const sub = (endpoint, horarios = [{ hora: '14:30' }]) =>
+  ({ endpoint, tz: 'America/Argentina/Buenos_Aires', horarios });
+
+test('una fila rota no deja sin aviso a las demás', async () => {
+  const golpeados = [];
+  const filas = [
+    sub('esto no es una url'),
+    sub('https://atacante.com/x'),
+    sub('https://fcm.googleapis.com/caida'),
+    sub('https://fcm.googleapis.com/rara', { hora: '14:30' }),
+    null,
+    sub('https://fcm.googleapis.com/buena')
+  ];
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/rest/v1/')) return Response.json(filas);
+    if (String(url).endsWith('/caida')) throw new Error('sin red');
+    golpeados.push(String(url));
+    return new Response(null, { status: 201 });
+  };
+
+  const r = await correrAvisos({ ...entorno(), ...(await parVapid()) }, AHORA);
+
+  esperar(golpeados, ['https://fcm.googleapis.com/buena']);
+  esperar([r.enviados, r.rechazadas, r.fallidas], [1, 2, 1]);
+});
+
+test('las suscripciones se leen de a páginas', async () => {
+  const todas = Array.from({ length: 1200 }, (_, i) => sub('https://fcm.googleapis.com/' + i, []));
+  globalThis.fetch = async (url) => {
+    const q = new URL(url).searchParams;
+    const desde = Number(q.get('offset'));
+    return Response.json(todas.slice(desde, desde + Math.min(Number(q.get('limit')), 1000)));
+  };
+  const r = await correrAvisos({ ...entorno(), ...(await parVapid()) }, AHORA);
+  esperar(r.revisadas, 1200);
 });
 
 /* ---------------- corredor ---------------- */

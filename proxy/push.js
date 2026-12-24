@@ -98,10 +98,32 @@ function minutosEn(tz, ahora = new Date()) {
 /** A quien le toca ahora. Exportada aparte para poder probarla sin red. */
 export function aQuienAvisar(filas, ahora = new Date()) {
   return (filas || []).filter(f => {
+    if (!f) return false;
     const minutos = minutosEn(f.tz, ahora);
     if (minutos == null) return false;
-    return (f.horarios || []).some(h => tocaAvisar(h?.hora, minutos));
+    // `horarios` es jsonb que escribe el usuario: puede no ser una lista
+    return Array.isArray(f.horarios) && f.horarios.some(h => tocaAvisar(h?.hora, minutos));
   });
+}
+
+/*
+ * Los servicios de push de los navegadores, y ninguno más.
+ *
+ * El endpoint lo escribe el usuario en su fila: sin esta lista el Worker le hace
+ * POST a la dirección que le pongan.
+ */
+const HOSTS_PUSH = [
+  'fcm.googleapis.com', 'android.googleapis.com', 'jmt17.google.com',
+  '*.push.apple.com', '*.notify.windows.com', '*.push.services.mozilla.com'
+];
+
+export function endpointValido(endpoint, extra = '') {
+  let u;
+  try { u = new URL(endpoint); } catch { return false; }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+
+  const hosts = HOSTS_PUSH.concat(String(extra).split(',').map(h => h.trim()).filter(Boolean));
+  return hosts.some(h => h.startsWith('*.') ? u.hostname.endsWith(h.slice(1)) : u.hostname === h);
 }
 
 /*
@@ -114,14 +136,23 @@ function claveServidor(env) {
   return env.SUPABASE_SERVICE_ROLE || env.SUPABASE_ANON;
 }
 
+/* Supabase corta en 1.000 filas sin avisar: se pide de a páginas. */
+const PAGINA = 500;
+
 async function traerSuscripciones(env) {
-  const url = `${env.SUPABASE_URL.replace(/\/+$/, '')}/rest/v1/push_subs?select=*`;
+  const url = `${env.SUPABASE_URL.replace(/\/+$/, '')}/rest/v1/push_subs?select=*&order=endpoint.asc`;
   const clave = claveServidor(env);
-  const res = await fetch(url, {
-    headers: { apikey: clave, Authorization: `Bearer ${clave}` }
-  });
-  if (!res.ok) throw new Error('Supabase respondio ' + res.status);
-  return res.json();
+  const filas = [];
+
+  for (;;) {
+    const res = await fetch(`${url}&limit=${PAGINA}&offset=${filas.length}`, {
+      headers: { apikey: clave, Authorization: `Bearer ${clave}` }
+    });
+    if (!res.ok) throw new Error('Supabase respondio ' + res.status);
+    const tanda = await res.json();
+    filas.push(...tanda);
+    if (tanda.length < PAGINA) return filas;
+  }
 }
 
 /** Una suscripcion muerta se borra: el fabricante devuelve 404 o 410. */
@@ -144,26 +175,40 @@ export async function correrAvisos(env, ahora = new Date()) {
 
   let enviados = 0;
   let muertas = 0;
+  let rechazadas = 0;
+  let fallidas = 0;
 
   for (const f of toca) {
-    const jwt = await tokenVapid(f.endpoint, env.VAPID_PRIVADA, env.VAPID_PUBLICA);
-    const res = await fetch(f.endpoint, {
-      method: 'POST',
-      headers: {
-        TTL: '3600',
-        Authorization: `vapid t=${jwt}, k=${env.VAPID_PUBLICA}`,
-        // sin cuerpo: el texto lo arma el service worker con la hora del telefono
-        'Content-Length': '0'
-      }
-    });
+    /* Una fila mala no puede dejar sin aviso a las que vienen después: la
+       corrida se repite cada quince minutos y tropezaría siempre en la misma. */
+    try {
+      if (!endpointValido(f.endpoint, env.PUSH_HOSTS_EXTRA)) { rechazadas++; continue; }
 
-    if (res.status === 404 || res.status === 410) {
-      await borrarSuscripcion(env, f.endpoint);
-      muertas++;
-    } else if (res.ok || res.status === 201) {
-      enviados++;
+      const jwt = await tokenVapid(f.endpoint, env.VAPID_PRIVADA, env.VAPID_PUBLICA);
+      const res = await fetch(f.endpoint, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: {
+          TTL: '3600',
+          Authorization: `vapid t=${jwt}, k=${env.VAPID_PUBLICA}`,
+          // sin cuerpo: el texto lo arma el service worker con la hora del telefono
+          'Content-Length': '0'
+        }
+      });
+
+      if (res.status === 404 || res.status === 410) {
+        await borrarSuscripcion(env, f.endpoint);
+        muertas++;
+      } else if (res.ok || res.status === 201) {
+        enviados++;
+      } else {
+        fallidas++;
+      }
+    } catch (e) {
+      fallidas++;
+      console.log('avisos: falló un envío:', e.message || e);
     }
   }
 
-  return { revisadas: filas.length, tocaban: toca.length, enviados, muertas };
+  return { revisadas: filas.length, tocaban: toca.length, enviados, muertas, rechazadas, fallidas };
 }

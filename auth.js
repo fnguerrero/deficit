@@ -10,6 +10,10 @@
 
 const CLAVE_SESION = 'deficit.sesion';
 
+/* Solo para crear cuentas: las que ya existen siguen entrando con la suya.
+   El mismo número conviene ponerlo en Supabase → Authentication. */
+const CLAVE_MINIMA = 10;
+
 /* Se renueva antes de que venza, no cuando ya venció: si esperáramos al 401, la
    primera sincronización después de un rato fallaría siempre. */
 const MARGEN_RENOVACION = 5 * 60 * 1000;
@@ -255,7 +259,10 @@ function mensajeDeAuth(status, datos) {
   if (/already registered|already exists/i.test(crudo)) return 'Ese mail ya tiene una cuenta. Probá entrar en vez de registrarte.';
   if (/Invalid login credentials/i.test(crudo)) return 'Mail o contraseña incorrectos.';
   if (/Email not confirmed/i.test(crudo)) return 'Falta confirmar el mail. Revisá tu casilla.';
-  if (/Password should be at least/i.test(crudo)) return 'La contraseña necesita al menos 6 caracteres.';
+  if (/Password should be at least/i.test(crudo)) {
+    const n = /at least (\d+)/i.exec(crudo)?.[1] || CLAVE_MINIMA;
+    return `La contraseña necesita al menos ${n} caracteres.`;
+  }
   if (/valid email|invalid format/i.test(crudo)) return 'Ese mail no parece válido.';
   if (/rate limit|too many/i.test(crudo)) return 'Demasiados intentos seguidos. Esperá un minuto.';
 

@@ -105,6 +105,13 @@ prueba('DEF-06: una respuesta ilegible corta el sync en vez de darlo por leído'
   esperarQue(/no se pudo leer/.test(mensaje), mensaje);
 });
 
+/* ---------------- DEF-05: el alta ---------------- */
+
+prueba('DEF-05: las cuentas nuevas piden 10 caracteres y el mensaje repite lo que diga el servidor', () => {
+  esperar(CLAVE_MINIMA, 10);
+  esperarQue(/al menos 12 /.test(mensajeDeAuth(422, { msg: 'Password should be at least 12 characters' })));
+});
+
 /* ---------------- corredor ---------------- */
 
 const anterior = window.__listo;

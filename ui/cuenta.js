@@ -141,7 +141,9 @@ $('btnRegistrar').onclick = async () => {
   const pass = $('cuentaPass').value;
 
   if (!emailValido(email)) return mostrarErrorCuenta('Ese mail no parece válido.');
-  if (pass.length < 6) return mostrarErrorCuenta('La contraseña necesita al menos 6 caracteres.');
+  if (pass.length < CLAVE_MINIMA) {
+    return mostrarErrorCuenta(`La contraseña necesita al menos ${CLAVE_MINIMA} caracteres.`);
+  }
 
   ocupado(true);
   try {
