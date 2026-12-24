@@ -239,6 +239,7 @@ async function correrSync({ silencioso = false } = {}) {
       estado: state,
       llave: llaveDeEsteDispositivo(),
       ultimoSync: cfg.ultimoSync || 0,
+      cursor: cfg.cursor,
       userId: sesion?.usuario?.id || null
     });
 
@@ -257,6 +258,7 @@ async function correrSync({ silencioso = false } = {}) {
     state.cfg.sync = {
       ...configSyncLocal(),
       ultimoSync: resultado.ultimoSync,
+      cursor: resultado.cursor,
       ultimoError: '',
       ultimoResumen: `Subí ${subidas} y bajé ${bajadas}.`
     };

@@ -63,6 +63,13 @@ const REINTENTABLES_SUPA = [429, 500, 502, 503, 504];
 
 const dormirDefecto = (ms) => new Promise(r => setTimeout(r, ms));
 
+/* PostgREST corta cada respuesta en un máximo de filas (1.000 por defecto en
+   Supabase) y no avisa. Se pide de a páginas hasta que venga una incompleta, así
+   que la página tiene que ser menor o igual a ese máximo. El desempate por la
+   clave primaria es para que las páginas no se pisen entre sí. */
+const PAGINA_SUPA = 500;
+const DESEMPATE = { comidas: 'llave.asc,id.asc', dias: 'llave.asc,fecha.asc' };
+
 function clienteSupabase({ url, anonKey, fetchFn, señal = null, intentos = 3, dormir = dormirDefecto, base: espera = 600, token: tokenActual = '' }) {
   if (!url || !anonKey) throw new Error('Faltan la URL y la clave de Supabase.');
 
@@ -131,6 +138,18 @@ function clienteSupabase({ url, anonKey, fetchFn, señal = null, intentos = 3, d
     try { return await res.json(); } catch { return []; }
   }
 
+  async function paginar(ruta) {
+    const filas = [];
+    for (;;) {
+      const tanda = await pedir(`${ruta}&limit=${PAGINA_SUPA}&offset=${filas.length}`);
+      /* Una respuesta que no es una lista no es "no hay nada": darla por leída
+         adelantaría el cursor sobre filas que nunca llegaron. */
+      if (!Array.isArray(tanda)) throw new Error('Supabase devolvió una respuesta que no se pudo leer.');
+      for (const fila of tanda) filas.push(fila);
+      if (tanda.length < PAGINA_SUPA) return filas;
+    }
+  }
+
   return {
     /**
      * Borra las filas que cumplan el filtro. Se usa para apagar los avisos con
@@ -171,7 +190,7 @@ function clienteSupabase({ url, anonKey, fetchFn, señal = null, intentos = 3, d
          devuelven solo lo del usuario, y filtrar ademas por la llave de ESTE
          dispositivo escondería lo que cargaste desde el celular. */
       const porLlave = tokenActual ? '' : `llave=eq.${encodeURIComponent(llave)}&`;
-      return pedir(`${tabla}?${porLlave}subido=gt.${piso}&order=subido.asc`);
+      return paginar(`${tabla}?${porLlave}subido=gt.${piso}&order=subido.asc,${DESEMPATE[tabla] || 'llave.asc'}`);
     },
 
     /** Adopta las filas que quedaron con llave y sin duenio, tras el primer login. */
@@ -460,14 +479,19 @@ function aplicarRemoto(estado, { comidas = [], dias = [] }) {
  * al revés, la versión vieja de este dispositivo pisaría en el servidor la
  * edición más nueva que hizo el otro.
  */
-async function sincronizar({ cliente, estado, llave, ultimoSync = 0, ahora = Date.now(), userId = null }) {
+async function sincronizar({ cliente, estado, llave, ultimoSync = 0, cursor, ahora = Date.now(), userId = null }) {
   if (!llaveValida(llave)) throw new Error('La llave de sincronización no es válida.');
+
+  /* Dos marcas distintas: `ultimoSync` es la hora de ESTE dispositivo y decide
+     qué hay para subir; `cursor` es el último `subido` que de verdad se leyó y
+     decide desde dónde bajar. Sin ultimoSync (cuenta o llave nueva) se baja todo. */
+  const desde = ultimoSync ? (cursor ?? ultimoSync) : 0;
 
   // 1) primero se baja: si lo remoto es más nuevo tiene que ganar ANTES de que
   //    esta máquina suba su versión, o el upsert pisaría lo bueno con lo viejo.
   const [remotasComidas, remotosDias] = await Promise.all([
-    cliente.traer(TABLA_COMIDAS, llave, ultimoSync),
-    cliente.traer(TABLA_DIAS, llave, ultimoSync)
+    cliente.traer(TABLA_COMIDAS, llave, desde),
+    cliente.traer(TABLA_DIAS, llave, desde)
   ]);
 
   const { estado: fusionado, resumen } = aplicarRemoto(estado, {
@@ -495,7 +519,7 @@ async function sincronizar({ cliente, estado, llave, ultimoSync = 0, ahora = Dat
      porque es UNO solo y se resuelve entero — ver sync-perfil.js — y no puede
      tumbar el resto si la tabla todavía no existe. */
   const perfil = await sincronizarPerfil({
-    cliente, perfil: fusionado.perfil, cfg: fusionado.cfg, llave, ultimoSync, ahora, userId
+    cliente, perfil: fusionado.perfil, cfg: fusionado.cfg, llave, ultimoSync: desde, ahora, userId
   });
   fusionado.perfil = perfil.perfil;
   if (perfil.cfg) fusionado.cfg = perfil.cfg;
@@ -519,7 +543,11 @@ async function sincronizar({ cliente, estado, llave, ultimoSync = 0, ahora = Dat
       faltaTablaPerfil: perfil.migrar,
       bajadas: remotasComidas.length + remotosDias.length
     },
-    ultimoSync: ahora
+    ultimoSync: ahora,
+    /* Nunca por delante de este reloj: una fila subida por un dispositivo con la
+       hora adelantada no puede esconder las que se suban después. */
+    cursor: Math.max(desde, Math.min(ahora, [...remotasComidas, ...remotosDias]
+      .reduce((max, f) => Math.max(max, Number(f.subido) || 0), 0)))
   };
 }
 
