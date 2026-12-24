@@ -33,8 +33,14 @@ cd "W:\Working Folder Personal\Apps\DeficitCalorico\proxy" && npx wrangler secre
 cd "W:\Working Folder Personal\Apps\DeficitCalorico\proxy" && npx wrangler secret put EMAILS_PERMITIDOS
 ```
 
-En `EMAILS_PERMITIDOS` va tu mail (o varios, separados por coma). Sin esa lista, a
-cualquiera que se cree una cuenta en tu Supabase el proxy le pagaría los análisis.
+En `EMAILS_PERMITIDOS` va tu mail (o varios, separados por coma). **Sin esa lista el
+proxy no atiende a nadie** (403). Para dejar pasar a cualquiera con cuenta hay que
+poner `*` a propósito; antes de eso mirá los topes de abajo y el límite de gasto de la
+consola de Anthropic. Antes de desplegar, confirmá que el secreto está cargado:
+
+```bash
+cd "W:\Working Folder Personal\Apps\DeficitCalorico\proxy" && npx wrangler secret list
+```
 
 ```bash
 cd "W:\Working Folder Personal\Apps\DeficitCalorico\proxy" && npx wrangler deploy
@@ -68,23 +74,37 @@ La URL del Worker no es secreta, así que hay estos frenos:
 - **Sesión de Supabase**: la app manda el token de tu sesión y el Worker le pregunta
   a Supabase de quién es antes de llamar a la API. Sin sesión, 401.
 - **Lista de mails** (`EMAILS_PERMITIDOS`): de todas las cuentas con sesión, solo
-  esas. Otra cuenta recibe 403.
+  esas. Otra cuenta recibe 403, y con la lista vacía la reciben todas.
+- **Cuota por cuenta**: `CUOTA_DIARIA` (60), `CUOTA_MENSUAL` (900) y
+  `CUOTA_OPUS_DIARIA` (30), en `[vars]` de `wrangler.toml`. Se cuentan en un Durable
+  Object por usuario; al pasarse, 429 con el motivo. Un análisis o una tanda de ideas
+  es 1, y un reintento contra la API también. El día corta a la medianoche argentina.
+  Sin el contador (binding `CUOTAS`) el proxy no gasta: contesta 500.
 - **Lista de orígenes**: solo responde a `fnguerrero.github.io` y a `localhost:5599`.
   Frena a un navegador ajeno, pero no a `curl`, que escribe el `Origin` a mano: por
   eso no alcanzaba solo y hizo falta la sesión.
 - **Freno por IP**: 30 pedidos por minuto. Un análisis es un pedido.
-- **Modelos y tamaño acotados**: solo los tres modelos de la app, `max_tokens` con techo
-  y un límite de cuerpo, para que nadie use tu cuenta para otra cosa.
+- **Modelos, tamaño y campos acotados**: solo los tres modelos de la app, `max_tokens`
+  con techo, un límite de cuerpo y el pedido armado de nuevo campo por campo (mensajes
+  de texto y fotos, `stream`, formato y esfuerzo). `tools`, `thinking`, `system` y
+  cualquier otra cosa no llegan a la API.
 
 Igual conviene el **límite de gasto en la consola de Anthropic** (*Billing → Usage
 limits*): es lo que fija el peor caso posible, pase lo que pase con todo lo de arriba.
+
+Los tests del Worker corren en Node, sin Cloudflare:
+
+```bash
+cd "W:\Working Folder Personal\Apps\DeficitCalorico" && node proxy/test.mjs && node proxy/test-seguridad.mjs
+```
 
 ## Si algo no anda
 
 - **401 "hay que iniciar sesión"**: la app no tiene sesión en ese dispositivo. Entrá en
   Ajustes → Cuenta. Con una clave propia cargada en Ajustes no hace falta.
 - **403 "Esta cuenta no tiene permiso"**: el mail de la sesión no está en
-  `EMAILS_PERMITIDOS`.
+  `EMAILS_PERMITIDOS`, o el secreto no está cargado.
+- **429 "Llegaste al tope"**: la cuota de la cuenta. Se sube en `[vars]` y se despliega.
 - **403 "Origen no permitido"**: estás abriendo la app desde una URL que no está en
   `ORIGENES`, dentro de `worker.js`. Agregala y volvé a desplegar.
 - **500 "El proxy no tiene la clave configurada"**: faltó el `wrangler secret put`.

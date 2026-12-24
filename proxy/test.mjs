@@ -6,6 +6,7 @@
 
 import worker from './worker.js';
 import { aQuienAvisar, correrAvisos } from './push.js';
+import { cuotasEnMemoria } from './cuotas-falsas.mjs';
 
 let fallos = 0;
 const PENDIENTES = [];
@@ -35,7 +36,10 @@ function esperar(real, esperado, msg) {
   if (real !== esperado) throw new Error(`${msg || ''} esperaba ${JSON.stringify(esperado)}, dio ${JSON.stringify(real)}`);
 }
 
-const ENV = { ANTHROPIC_API_KEY: 'sk-ant-secreta', SUPABASE_URL: 'https://proyecto.supabase.co', SUPABASE_ANON: 'sb_publishable_x' };
+/* La lista abierta y la cuota van acá para que cada test pruebe su freno; los
+   topes y la lista cerrada se prueban en test-seguridad.mjs. */
+const ENV = { ANTHROPIC_API_KEY: 'sk-ant-secreta', SUPABASE_URL: 'https://proyecto.supabase.co', SUPABASE_ANON: 'sb_publishable_x',
+  EMAILS_PERMITIDOS: '*', CUOTAS: cuotasEnMemoria() };
 const ORIGEN = 'https://fnguerrero.github.io';
 
 const CUERPO = { model: 'claude-opus-5', max_tokens: 1000, messages: [] };

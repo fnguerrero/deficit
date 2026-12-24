@@ -393,6 +393,8 @@ function mensajeDeError(status, detalle = '', porProxy = false) {
   // Con el proxy no hay nada que arreglar en Ajustes: la clave vive en el Worker.
   // Los rechazos de sesión los escribe el Worker y ya dicen qué hacer.
   if (porProxy && (status === 401 || status === 403) && /sesión|cuenta/i.test(detalle)) return detalle;
+  // La cuota también la escribe el Worker, con el número y cuándo se renueva.
+  if (porProxy && status === 429 && /tope/i.test(detalle)) return detalle;
   if (status === 401) {
     return porProxy
       ? 'El proxy tiene una clave inválida o vencida. Hay que cargarla de nuevo en Cloudflare.'
@@ -418,6 +420,10 @@ async function tokenDeSesion() {
   const a = typeof auth === 'function' ? auth() : null;
   if (!a) return '';
   try { return (await a.token()) || ''; } catch { return ''; }
+}
+
+async function esCuotaAgotada(res) {
+  try { return (await res.clone().json())?.error?.type === 'cuota_agotada'; } catch { return false; }
 }
 
 /**
@@ -461,6 +467,9 @@ async function pedirAClaude({ fetchFn, apiKey, proxyUrl = '', body, señal, inte
     }
 
     if (res.ok || !REINTENTABLES.includes(res.status)) return res;
+
+    // la cuota agotada es un 429 que no se arregla esperando unos segundos
+    if (res.status === 429 && await esCuotaAgotada(res)) return res;
 
     // transitorio: si la API pidió una espera puntual, la respetamos
     const sugerido = Number(res.headers?.get?.('retry-after')) * 1000;

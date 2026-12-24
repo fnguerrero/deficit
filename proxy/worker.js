@@ -12,9 +12,10 @@
    Solo atiende a quien tiene sesión en Supabase: el Origin solo no
    alcanza, porque con curl se escribe a mano. La app manda su token
    en `Authorization: Bearer` y el Worker le pregunta a Supabase de
-   quién es antes de gastar un centavo. Con EMAILS_PERMITIDOS cargado,
-   además tiene que ser uno de esos mails: sin eso, cualquiera que se
-   cree una cuenta podría usar la clave.
+   quién es antes de gastar un centavo. Además tiene que estar en
+   EMAILS_PERMITIDOS y le queda cuota: sin lista no pasa nadie, porque
+   cualquiera puede crearse una cuenta. Para abrirlo a todos hay que
+   ponerlo a propósito (`*`), y ahí el techo es la cuota por cuenta.
    ============================================================ */
 
 const API_URL = 'https://api.anthropic.com/v1/messages';
@@ -28,9 +29,6 @@ const ORIGENES = [
 
 /* Solo estos modelos. Sin esto, alguien podría pedir cualquier cosa a costa nuestra. */
 const MODELOS = ['claude-opus-5', 'claude-sonnet-5', 'claude-haiku-4-5'];
-
-/* Techo por pedido: el análisis de una comida no necesita más que esto. */
-const MAX_TOKENS = 4096;
 
 /* Una foto de 1024 px en base64 pesa ~1,5 MB. Con margen para varias fotos. */
 const MAX_CUERPO = 12 * 1024 * 1024;
@@ -46,14 +44,18 @@ function cors(origen) {
 }
 
 /** Error con la misma forma que devuelve la API, así el cliente no distingue. */
-function error(mensaje, status, origen) {
-  return new Response(JSON.stringify({ type: 'error', error: { type: 'proxy_error', message: mensaje } }), {
+function error(mensaje, status, origen, tipo = 'proxy_error') {
+  return new Response(JSON.stringify({ type: 'error', error: { type: tipo, message: mensaje } }), {
     status,
     headers: { 'content-type': 'application/json', ...cors(origen || ORIGENES[0]) }
   });
 }
 
 import { correrAvisos } from './push.js';
+import { gastarCuota, pedidoLimpio } from './limites.js';
+
+// Cloudflare necesita la clase del contador exportada desde el módulo principal
+export { Cuota } from './limites.js';
 
 /* Un análisis son varios pedidos seguidos con el mismo token: preguntarle a
    Supabase en cada uno es sumar latencia sin ganar nada. Vive lo que vive la
@@ -86,7 +88,8 @@ async function usuarioDelToken(token, env) {
 function emailPermitido(email, env) {
   const lista = String(env.EMAILS_PERMITIDOS || '')
     .split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
-  return !lista.length || lista.includes(email);
+  // lista vacía = nadie; `*` = cualquiera con sesión, pedido a propósito
+  return lista.includes('*') || (!!email && lista.includes(email));
 }
 
 export default {
@@ -146,8 +149,15 @@ export default {
       return error('El cuerpo no es JSON válido.', 400, origen);
     }
 
-    if (!MODELOS.includes(cuerpo.model)) return error('Modelo no permitido.', 400, origen);
-    if (Number(cuerpo.max_tokens) > MAX_TOKENS) cuerpo.max_tokens = MAX_TOKENS;
+    if (!MODELOS.includes(cuerpo?.model)) return error('Modelo no permitido.', 400, origen);
+    const pedido = pedidoLimpio(cuerpo);
+    if (!pedido) return error('El pedido trae contenido que la app no usa.', 400, origen);
+
+    // Lo último antes de gastar: recién un pedido válido descuenta cuota.
+    const cuota = await gastarCuota(env, email, pedido.model);
+    if (!cuota.ok) {
+      return error(cuota.mensaje, cuota.status, origen, cuota.status === 429 ? 'cuota_agotada' : 'proxy_error');
+    }
 
     let res;
     try {
@@ -158,7 +168,7 @@ export default {
           'x-api-key': env.ANTHROPIC_API_KEY,
           'anthropic-version': request.headers.get('anthropic-version') || '2023-06-01'
         },
-        body: JSON.stringify(cuerpo)
+        body: JSON.stringify(pedido)
       });
     } catch {
       return error('El proxy no pudo contactar a la API de Claude.', 502, origen);

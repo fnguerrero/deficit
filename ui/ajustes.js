@@ -393,7 +393,7 @@ function renderAjustes() {
   renderHistorialAnalisis();
   $('apiKey').value = state.cfg.apiKey || '';
   renderEstadoAcceso();
-  $('modelo').value = state.cfg.modelo || 'claude-opus-5';
+  $('modelo').value = state.cfg.modelo || MODELO_DEFAULT;
   const nDias = Object.keys(state.dias).length;
   const nCom = Object.values(state.dias).reduce((a, d) => a + (d.comidas?.length || 0), 0);
   const kb = Math.round((localStorage.getItem(KEY) || '').length / 1024);

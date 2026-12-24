@@ -36,7 +36,7 @@ const DEFAULT_STATE = {
   productos: {},
   uso: { llamadas: 0, costo: 0, tokens: 0 },
   cfg: {
-    apiKey: '', modelo: 'claude-opus-5', precision: 'normal', tema: 'auto',
+    apiKey: '', modelo: 'claude-sonnet-5', precision: 'normal', tema: 'auto',
     recordatorios: false, horarios: null,
     /* El aviso fijo con el estado del día. Apagado por defecto: una
        notificación que no se va sola es intrusiva hasta que alguien la pide. */

@@ -14,6 +14,16 @@ type = "ratelimit"
 namespace_id = "1001"
 simple = { limit = 30, period = 60 }
 
+# Cuota por cuenta: un Durable Object por usuario lleva cuántos análisis hizo
+# hoy y en el mes. Se crea solo con el primer deploy.
+[[durable_objects.bindings]]
+name = "CUOTAS"
+class_name = "Cuota"
+
+[[migrations]]
+tag = "v1-cuota"
+new_sqlite_classes = ["Cuota"]
+
 # El reloj de los avisos: cada quince minutos mira si a alguien le toca un
 # recordatorio. Es lo unico que puede avisar con la app cerrada.
 #
@@ -29,3 +39,9 @@ simple = { limit = 30, period = 60 }
 # la sesión: sin ellos no atiende a nadie.
 [triggers]
 crons = ["*/15 * * * *"]
+
+# Los topes de cada cuenta. Un análisis o una tanda de ideas es 1.
+[vars]
+CUOTA_DIARIA = "60"
+CUOTA_MENSUAL = "900"
+CUOTA_OPUS_DIARIA = "30"
